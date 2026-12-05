@@ -1,0 +1,12 @@
+# Dataset dan hasil pelatihan/pengujian
+dataset/
+runs/
+hasil_uji/
+
+# Data laporan aplikasi (dibuat otomatis saat berjalan)
+reports/
+reports.csv
+
+# Lingkungan dan cache Python
+__pycache__/
+.venv/
