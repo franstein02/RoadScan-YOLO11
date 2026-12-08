@@ -2,11 +2,24 @@
 dataset/
 runs/
 hasil_uji/
+hasil_training/
+yolo*.pt
+1796697346403_image*
+
+# Bobot model terlatih (hapus baris ini saat commit khusus models/best.pt)
+models/best.pt
 
 # Data laporan aplikasi (dibuat otomatis saat berjalan)
 reports/
 reports.csv
 
-# Lingkungan dan cache Python
+# Catatan lokal (tidak di-commit)
+Rencana_Pengembangan_RoadScan.md
+
+# File sensitif dan lingkungan
+.env
+.env.*
+*.pem
+*.key
 __pycache__/
 .venv/
