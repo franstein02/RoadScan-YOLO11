@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 import cv2
 import numpy as np
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 from ultralytics import YOLO
 
 # ==============================================================
@@ -24,6 +24,7 @@ RADIUS_DUPLIKAT_M = 10          # radius cek duplikat kelas sama (meter)
 FOLDER_LAPORAN = "reports"      # folder foto bukti laporan
 FILE_CSV = "reports.csv"        # berkas penyimpanan laporan
 KOLOM_CSV = ["id", "waktu", "lat", "lon", "akurasi_gps", "kelas", "confidence", "file_gambar", "status"]
+STATUS_VALID = ("Baru", "Terverifikasi", "Diperbaiki")
 MAX_UPLOAD_MB = 50              # batas ukuran unggahan (MB)
 HOST = "0.0.0.0"
 PORT = 5000
@@ -57,13 +58,11 @@ print(f"Server : http://{HOST}:{PORT}")
 def jalankan_deteksi(frame):
     """Jalankan YOLO11 pada frame BGR; kembalikan daftar deteksi dan frame beranotasi."""
     hasil = model.predict(frame, conf=CONF_THRESHOLD, verbose=False)[0]
-    deteksi = []
-    for box in hasil.boxes:
-        deteksi.append({
-            "kelas": model.names[int(box.cls[0])],
-            "conf": round(float(box.conf[0]), 4),
-            "kotak": [int(v) for v in box.xyxy[0].tolist()],
-        })
+    deteksi = [{
+        "kelas": model.names[int(b.cls[0])],
+        "conf": round(float(b.conf[0]), 4),
+        "kotak": [int(v) for v in b.xyxy[0].tolist()],
+    } for b in hasil.boxes]
     return deteksi, (hasil.plot() if deteksi else frame)
 
 
@@ -82,14 +81,21 @@ def baca_laporan():
         return list(csv.DictReader(f))
 
 
+def tulis_csv(daftar):
+    with open(FILE_CSV, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=KOLOM_CSV)
+        writer.writeheader()
+        writer.writerows(daftar)
+
+
 def duplikat_dekat(daftar, kelas, lat, lon):
     if lat is None or lon is None:
         return False
-    for r in daftar:
-        if r["kelas"] == kelas and r["lat"] and r["lon"]:
-            if jarak_haversine(lat, lon, float(r["lat"]), float(r["lon"])) <= RADIUS_DUPLIKAT_M:
-                return True
-    return False
+    return any(
+        r["kelas"] == kelas and r["lat"] and r["lon"]
+        and jarak_haversine(lat, lon, float(r["lat"]), float(r["lon"])) <= RADIUS_DUPLIKAT_M
+        for r in daftar
+    )
 
 
 def catat_laporan(frame, deteksi, lat, lon, acc=""):
@@ -117,12 +123,7 @@ def catat_laporan(frame, deteksi, lat, lon, acc=""):
             })
             next_id += 1
         if baru:
-            perlu_header = not os.path.exists(FILE_CSV) or os.path.getsize(FILE_CSV) == 0
-            with open(FILE_CSV, "a", newline="", encoding="utf-8") as f:
-                writer = csv.DictWriter(f, fieldnames=KOLOM_CSV)
-                if perlu_header:
-                    writer.writeheader()
-                writer.writerows(baru)
+            tulis_csv(lama + baru)
         return len(baru)
 
 # ==============================================================
@@ -142,6 +143,46 @@ def peta():
 def api_reports():
     with csv_lock:
         return jsonify(baca_laporan())
+
+
+@app.route("/api/summary")
+def api_summary():
+    with csv_lock:
+        daftar = baca_laporan()
+    per_kelas = {nama: 0 for nama in model.names.values()}
+    per_status = {s: 0 for s in STATUS_VALID}
+    for r in daftar:
+        per_kelas[r["kelas"]] = per_kelas.get(r["kelas"], 0) + 1
+        per_status[r["status"]] = per_status.get(r["status"], 0) + 1
+    return jsonify({"total": len(daftar), "per_kelas": per_kelas, "per_status": per_status})
+
+
+@app.route("/api/reports/<int:report_id>/status", methods=["POST"])
+def ubah_status(report_id):
+    data = request.get_json(silent=True) or request.form
+    status_baru = (data.get("status") or "").strip()
+    if status_baru not in STATUS_VALID:
+        return jsonify({"error": f"Status harus salah satu dari: {', '.join(STATUS_VALID)}."}), 400
+    with csv_lock:
+        daftar = baca_laporan()
+        target = next((r for r in daftar if str(r["id"]) == str(report_id)), None)
+        if target is None:
+            return jsonify({"error": "Laporan tidak ditemukan."}), 404
+        target["status"] = status_baru
+        tulis_csv(daftar)
+    return jsonify({"id": report_id, "status": status_baru})
+
+
+@app.route("/download")
+def download_csv():
+    with csv_lock:
+        if os.path.exists(FILE_CSV):
+            with open(FILE_CSV, encoding="utf-8") as f:
+                isi = f.read()
+        else:
+            isi = ",".join(KOLOM_CSV) + "\n"
+    return Response(isi, mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=reports.csv"})
 
 
 @app.route("/reports/<path:nama_file>")

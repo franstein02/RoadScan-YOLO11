@@ -23,19 +23,27 @@
     .bar {
       background: #fff; padding: 10px 20px; border-bottom: 1px solid #e2e8f0;
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
     }
-    .legenda { display: flex; gap: 14px; flex-wrap: wrap; }
+    .ringkasan { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+    .chip {
+      background: #f1f5f9; padding: 4px 10px; border-radius: 999px; font-weight: 500;
+    }
+    .btn-csv {
+      background: #0f766e; color: #fff; text-decoration: none;
+      padding: 7px 14px; border-radius: 6px; font-weight: 600; white-space: nowrap;
+    }
     .titik {
-      display: inline-block; width: 11px; height: 11px; border-radius: 50%;
+      display: inline-block; width: 10px; height: 10px; border-radius: 50%;
       margin-right: 5px; vertical-align: middle;
     }
-    #map { width: 100%; height: calc(100vh - 108px); min-height: 440px; }
-    .popup { width: 220px; font-size: 0.88rem; line-height: 1.45; }
+    #map { width: 100%; height: calc(100vh - 116px); min-height: 440px; }
+    .popup { width: 225px; font-size: 0.88rem; line-height: 1.5; }
     .popup img {
       width: 100%; max-height: 150px; object-fit: cover;
       border-radius: 6px; margin-bottom: 6px; display: block;
     }
+    .popup select { margin-top: 4px; padding: 4px 6px; border-radius: 5px; width: 100%; }
     .popup a { display: inline-block; margin-top: 6px; color: #2563eb; font-weight: 600; }
   </style>
 </head>
@@ -46,23 +54,22 @@
   </header>
 
   <div class="bar">
-    <div id="infoPeta">Memuat laporan...</div>
-    <div class="legenda">
-      <span><i class="titik" style="background:#dc2626"></i>Baru</span>
-      <span><i class="titik" style="background:#d97706"></i>Terverifikasi</span>
-      <span><i class="titik" style="background:#16a34a"></i>Diperbaiki</span>
-    </div>
+    <div class="ringkasan" id="ringkasan">Memuat ringkasan...</div>
+    <a class="btn-csv" href="/download">Unduh CSV</a>
   </div>
 
   <div id="map"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
+    const STATUS_LIST = ["Baru", "Terverifikasi", "Diperbaiki"];
     const WARNA = { Baru: "#dc2626", Terverifikasi: "#d97706", Diperbaiki: "#16a34a" };
     const map = L.map("map").setView([-7.8166, 112.0114], 13);
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution: "&copy; OpenStreetMap contributors"
     }).addTo(map);
+
+    const dataById = {}, markerById = {};
 
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, (c) => (
@@ -70,49 +77,79 @@
       ));
     }
 
+    async function muatRingkasan() {
+      const box = document.getElementById("ringkasan");
+      try {
+        const s = await (await fetch("/api/summary")).json();
+        const kelasHtml = Object.entries(s.per_kelas || {})
+          .map(([k, v]) => `<span class="chip">${esc(k)}: <strong>${v}</strong></span>`).join("");
+        const statusHtml = Object.entries(s.per_status || {})
+          .map(([k, v]) => `<span class="chip"><i class="titik" style="background:${WARNA[k] || "#64748b"}"></i>${esc(k)}: <strong>${v}</strong></span>`).join("");
+        box.innerHTML = `<strong>Total: ${s.total}</strong>${kelasHtml}${statusHtml}`;
+      } catch (err) {
+        box.textContent = "Gagal memuat ringkasan: " + err.message;
+      }
+    }
+
     function buatPopup(r) {
       const conf = Math.round((parseFloat(r.confidence) || 0) * 100);
       const mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(r.lat)},${encodeURIComponent(r.lon)}`;
       const foto = r.file_gambar
         ? `<img src="/reports/${encodeURIComponent(r.file_gambar)}" alt="Foto bukti">` : "";
+      const opsi = STATUS_LIST.map((st) =>
+        `<option value="${st}" ${r.status === st ? "selected" : ""}>${st}</option>`
+      ).join("");
       return `<div class="popup">
         ${foto}
         <strong>#${esc(r.id)} — ${esc(r.kelas)}</strong><br>
         Confidence: ${conf}%<br>
         Waktu: ${esc(r.waktu)}<br>
-        Status: <strong>${esc(r.status)}</strong><br>
+        <label>Status:
+          <select onchange="ubahStatus(${Number(r.id)}, this)">${opsi}</select>
+        </label>
         <a href="${mapsUrl}" target="_blank" rel="noopener">Buka di Google Maps</a>
       </div>`;
     }
 
-    async function muatLaporan() {
-      const info = document.getElementById("infoPeta");
+    async function ubahStatus(id, el) {
+      const status = el.value, r = dataById[id];
+      el.disabled = true;
       try {
-        const resp = await fetch("/api/reports");
-        const daftar = await resp.json();
-        const batas = [];
-        for (const r of daftar) {
-          const lat = parseFloat(r.lat), lon = parseFloat(r.lon);
-          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-          const warna = WARNA[r.status] || "#2563eb";
-          L.circleMarker([lat, lon], {
-            radius: 8, color: "#fff", weight: 2, fillColor: warna, fillOpacity: 0.9
-          }).bindPopup(buatPopup(r)).addTo(map);
-          batas.push([lat, lon]);
-        }
-        if (batas.length) {
-          map.fitBounds(batas, { padding: [30, 30], maxZoom: 17 });
-          info.textContent = `Menampilkan ${batas.length} titik dari ${daftar.length} total laporan.`;
-        } else {
-          info.textContent = daftar.length
-            ? `${daftar.length} laporan tercatat (tanpa koordinat GPS).`
-            : "Belum ada laporan kerusakan jalan.";
-        }
+        const resp = await fetch(`/api/reports/${id}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status })
+        });
+        if (!resp.ok) throw new Error((await resp.json()).error || "Gagal menyimpan.");
+        r.status = status;
+        markerById[id].setStyle({ fillColor: WARNA[status] || "#2563eb" });
+        markerById[id].setPopupContent(buatPopup(r));
+        muatRingkasan();
       } catch (err) {
-        info.textContent = "Gagal memuat laporan: " + err.message;
+        alert("Gagal mengubah status: " + err.message);
+        el.value = r.status;
+      } finally {
+        el.disabled = false;
       }
     }
 
+    async function muatLaporan() {
+      const daftar = await (await fetch("/api/reports")).json();
+      const batas = [];
+      for (const r of daftar) {
+        const lat = parseFloat(r.lat), lon = parseFloat(r.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        dataById[r.id] = r;
+        const m = L.circleMarker([lat, lon], {
+          radius: 8, color: "#fff", weight: 2, fillColor: WARNA[r.status] || "#2563eb", fillOpacity: 0.9
+        }).bindPopup(buatPopup(r)).addTo(map);
+        markerById[r.id] = m;
+        batas.push([lat, lon]);
+      }
+      if (batas.length) map.fitBounds(batas, { padding: [30, 30], maxZoom: 17 });
+    }
+
+    muatRingkasan();
     muatLaporan();
   </script>
 </body>
