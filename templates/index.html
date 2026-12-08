@@ -21,7 +21,7 @@
       border-radius: 10px; overflow: hidden; aspect-ratio: 4 / 3;
     }
     #video, #overlay {
-      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
     }
     #overlay { pointer-events: none; }
     .controls { display: flex; gap: 10px; margin: 14px 0; align-items: center; }
@@ -58,5 +58,119 @@
       <div id="counter">Laporan baru sesi ini: <strong>0</strong></div>
     </div>
   </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const video = $("video"), overlay = $("overlay"), ctx = overlay.getContext("2d");
+    const capture = document.createElement("canvas"), capCtx = capture.getContext("2d");
+    const btnToggle = $("btnToggle"), elStatus = $("status"), elGps = $("gps");
+    const elCounter = document.querySelector("#counter strong");
+    let stream = null, watchId = null, timer = null, wakeLock = null;
+    let posisi = null, aktif = false, sedangKirim = false, totalLaporan = 0;
+
+    function setStatus(teks, error = false) {
+      elStatus.textContent = "Status: " + teks;
+      elStatus.className = error ? "peringatan" : "";
+    }
+
+    async function kunciLayar(nyala) {
+      try {
+        if (nyala && navigator.wakeLock) wakeLock = await navigator.wakeLock.request("screen");
+        else if (!nyala && wakeLock) { await wakeLock.release(); wakeLock = null; }
+      } catch (_) {}
+    }
+
+    function mulaiGps() {
+      if (!navigator.geolocation) {
+        elGps.textContent = "GPS: Browser tidak mendukung geolokasi.";
+        elGps.className = "peringatan";
+        return;
+      }
+      watchId = navigator.geolocation.watchPosition(
+        ({ coords: c }) => {
+          posisi = { lat: c.latitude, lon: c.longitude, acc: c.accuracy };
+          elGps.className = "";
+          elGps.textContent = `GPS: ${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)} (±${Math.round(c.accuracy)} m)`;
+        },
+        (err) => {
+          posisi = null;
+          elGps.className = "peringatan";
+          elGps.textContent = err.code === 1
+            ? "GPS: Izin lokasi ditolak. Aktifkan izin GPS pada browser."
+            : "GPS: Menunggu sinyal lokasi...";
+        },
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+      );
+    }
+
+    function gambarKotak(daftar) {
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+      ctx.lineWidth = 3; ctx.font = "bold 14px sans-serif";
+      for (const d of daftar) {
+        const [x1, y1, x2, y2] = d.kotak;
+        const label = `${d.kelas} ${Math.round(d.conf * 100)}%`;
+        ctx.strokeStyle = "#ef4444"; ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.fillStyle = "#ef4444"; ctx.fillRect(x1, Math.max(0, y1 - 20), ctx.measureText(label).width + 8, 20);
+        ctx.fillStyle = "#fff"; ctx.fillText(label, x1 + 4, Math.max(15, y1 - 5));
+      }
+    }
+
+    async function kirimFrame() {
+      if (!aktif || sedangKirim || !video.videoWidth) return;
+      if (!posisi) return setStatus("Menunggu GPS tersedia sebelum mengirim frame...", true);
+      sedangKirim = true;
+      try {
+        // Perkecil lebar frame maks 640px agar ringan dikirim tiap detik
+        const skala = Math.min(1, 640 / video.videoWidth);
+        const w = Math.round(video.videoWidth * skala), h = Math.round(video.videoHeight * skala);
+        capture.width = overlay.width = w; capture.height = overlay.height = h;
+        capCtx.drawImage(video, 0, 0, w, h);
+        const blob = await new Promise((res) => capture.toBlob(res, "image/jpeg", 0.8));
+        if (!blob) return;
+
+        const fd = new FormData();
+        fd.append("image", blob, "frame.jpg"); fd.append("lat", posisi.lat); fd.append("lon", posisi.lon);
+        if (posisi.acc != null) fd.append("acc", posisi.acc);
+        const resp = await fetch("/detect", { method: "POST", body: fd });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "Gagal memproses frame.");
+        if (!aktif) return;
+
+        gambarKotak(data.deteksi || []);
+        totalLaporan += data.laporan_baru || 0;
+        elCounter.textContent = totalLaporan;
+        setStatus(`Berjalan — terdeteksi ${(data.deteksi || []).length} objek.`);
+      } catch (err) {
+        if (aktif) setStatus("Gagal menghubungi server: " + err.message, true);
+      } finally { sedangKirim = false; }
+    }
+
+    async function mulai() {
+      if (!navigator.mediaDevices?.getUserMedia) return setStatus("Kamera tidak didukung atau belum memakai HTTPS.", true);
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+      } catch (err) {
+        return setStatus(err.name === "NotAllowedError"
+          ? "Izin kamera ditolak. Aktifkan izin kamera pada pengaturan browser."
+          : "Kamera gagal dibuka: " + err.message, true);
+      }
+      video.srcObject = stream; aktif = true;
+      btnToggle.textContent = "Berhenti"; btnToggle.classList.add("aktif");
+      setStatus("Kamera aktif, memulai pelacakan GPS...");
+      mulaiGps(); kunciLayar(true);
+      timer = setInterval(kirimFrame, 1000);
+    }
+
+    function berhenti() {
+      aktif = false; clearInterval(timer); posisi = null;
+      if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+      if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+      video.srcObject = null; ctx.clearRect(0, 0, overlay.width, overlay.height);
+      kunciLayar(false); btnToggle.textContent = "Mulai Deteksi"; btnToggle.classList.remove("aktif");
+      setStatus("Deteksi dihentikan.");
+    }
+
+    btnToggle.addEventListener("click", () => (aktif ? berhenti() : mulai()));
+  </script>
 </body>
 </html>
