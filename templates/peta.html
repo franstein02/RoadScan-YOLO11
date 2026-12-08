@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RoadScan — Peta Laporan Kerusakan Jalan</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, sans-serif;
+      background: #f4f6f8; color: #1f2937;
+    }
+    header {
+      background: #1e293b; color: #fff; padding: 14px 20px;
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    }
+    header h1 { margin: 0; font-size: 1.15rem; }
+    header a {
+      color: #fff; text-decoration: none; background: #334155;
+      padding: 7px 12px; border-radius: 6px; font-size: 0.9rem; font-weight: 600;
+    }
+    .bar {
+      background: #fff; padding: 10px 20px; border-bottom: 1px solid #e2e8f0;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+      font-size: 0.9rem;
+    }
+    .legenda { display: flex; gap: 14px; flex-wrap: wrap; }
+    .titik {
+      display: inline-block; width: 11px; height: 11px; border-radius: 50%;
+      margin-right: 5px; vertical-align: middle;
+    }
+    #map { width: 100%; height: calc(100vh - 108px); min-height: 440px; }
+    .popup { width: 220px; font-size: 0.88rem; line-height: 1.45; }
+    .popup img {
+      width: 100%; max-height: 150px; object-fit: cover;
+      border-radius: 6px; margin-bottom: 6px; display: block;
+    }
+    .popup a { display: inline-block; margin-top: 6px; color: #2563eb; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>RoadScan — Peta Laporan</h1>
+    <a href="/">← Kembali ke Deteksi</a>
+  </header>
+
+  <div class="bar">
+    <div id="infoPeta">Memuat laporan...</div>
+    <div class="legenda">
+      <span><i class="titik" style="background:#dc2626"></i>Baru</span>
+      <span><i class="titik" style="background:#d97706"></i>Terverifikasi</span>
+      <span><i class="titik" style="background:#16a34a"></i>Diperbaiki</span>
+    </div>
+  </div>
+
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const WARNA = { Baru: "#dc2626", Terverifikasi: "#d97706", Diperbaiki: "#16a34a" };
+    const map = L.map("map").setView([-7.8166, 112.0114], 13);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap contributors"
+    }).addTo(map);
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => (
+        { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+      ));
+    }
+
+    function buatPopup(r) {
+      const conf = Math.round((parseFloat(r.confidence) || 0) * 100);
+      const mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(r.lat)},${encodeURIComponent(r.lon)}`;
+      const foto = r.file_gambar
+        ? `<img src="/reports/${encodeURIComponent(r.file_gambar)}" alt="Foto bukti">` : "";
+      return `<div class="popup">
+        ${foto}
+        <strong>#${esc(r.id)} — ${esc(r.kelas)}</strong><br>
+        Confidence: ${conf}%<br>
+        Waktu: ${esc(r.waktu)}<br>
+        Status: <strong>${esc(r.status)}</strong><br>
+        <a href="${mapsUrl}" target="_blank" rel="noopener">Buka di Google Maps</a>
+      </div>`;
+    }
+
+    async function muatLaporan() {
+      const info = document.getElementById("infoPeta");
+      try {
+        const resp = await fetch("/api/reports");
+        const daftar = await resp.json();
+        const batas = [];
+        for (const r of daftar) {
+          const lat = parseFloat(r.lat), lon = parseFloat(r.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const warna = WARNA[r.status] || "#2563eb";
+          L.circleMarker([lat, lon], {
+            radius: 8, color: "#fff", weight: 2, fillColor: warna, fillOpacity: 0.9
+          }).bindPopup(buatPopup(r)).addTo(map);
+          batas.push([lat, lon]);
+        }
+        if (batas.length) {
+          map.fitBounds(batas, { padding: [30, 30], maxZoom: 17 });
+          info.textContent = `Menampilkan ${batas.length} titik dari ${daftar.length} total laporan.`;
+        } else {
+          info.textContent = daftar.length
+            ? `${daftar.length} laporan tercatat (tanpa koordinat GPS).`
+            : "Belum ada laporan kerusakan jalan.";
+        }
+      } catch (err) {
+        info.textContent = "Gagal memuat laporan: " + err.message;
+      }
+    }
+
+    muatLaporan();
+  </script>
+</body>
+</html>

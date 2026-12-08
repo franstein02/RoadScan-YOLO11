@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 import cv2
 import numpy as np
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_from_directory
 from ultralytics import YOLO
 
 # ==============================================================
@@ -131,6 +131,22 @@ def catat_laporan(frame, deteksi, lat, lon, acc=""):
 @app.route("/")
 def index():
     return render_template("index.html")
+
+
+@app.route("/peta")
+def peta():
+    return render_template("peta.html")
+
+
+@app.route("/api/reports")
+def api_reports():
+    with csv_lock:
+        return jsonify(baca_laporan())
+
+
+@app.route("/reports/<path:nama_file>")
+def foto_laporan(nama_file):
+    return send_from_directory(FOLDER_LAPORAN, nama_file)
 
 
 @app.route("/detect", methods=["POST"])
