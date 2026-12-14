@@ -5,6 +5,9 @@ hasil_uji/
 hasil_training/
 yolo*.pt
 1796697346403_image*
+foto_jalan.jpg
+jln_kdr/
+test_uas/
 
 # Bobot model terlatih (hapus baris ini saat commit khusus models/best.pt)
 models/best.pt
@@ -15,6 +18,7 @@ reports.csv
 
 # Catatan lokal (tidak di-commit)
 Rencana_Pengembangan_RoadScan.md
+docs/Panduan_Presentasi_RoadScan.docx
 
 # File sensitif dan lingkungan
 .env

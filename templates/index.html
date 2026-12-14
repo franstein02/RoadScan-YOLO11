@@ -34,16 +34,22 @@
       font-weight: 600; cursor: pointer; background: #2563eb; color: #fff;
     }
     button.aktif { background: #dc2626; }
+    button.sekunder { background: #475569; padding: 8px 12px; font-size: 0.9rem; }
     .info {
       background: #fff; border-radius: 10px; padding: 14px 16px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.08); display: grid; gap: 6px; font-size: 0.95rem;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.08); display: grid; gap: 8px; font-size: 0.95rem;
     }
     .cadangan { margin-top: 16px; }
-    .cadangan h2 { margin: 0 0 6px; font-size: 1rem; }
-    .baris-input { display: flex; flex-wrap: wrap; gap: 8px; }
+    .cadangan h2 { margin: 0; font-size: 1rem; }
+    .subform { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid #e2e8f0; }
+    .baris-input { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .baris-input input {
-      flex: 1 1 150px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px;
+      flex: 1 1 140px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px;
     }
+    .preview-img { width: 100%; max-height: 420px; object-fit: contain; border-radius: 8px; background: #0f172a; }
+    .galeri { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+    .kartu-frame { border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px; background: #f8fafc; font-size: 0.85rem; }
+    .kartu-frame img { width: 100%; border-radius: 6px; display: block; margin-bottom: 4px; }
     .peringatan { color: #b91c1c; font-weight: 600; }
   </style>
 </head>
@@ -69,16 +75,36 @@
       <div id="counter">Laporan baru sesi ini: <strong>0</strong></div>
     </div>
 
-    <form id="formVideo" class="info cadangan">
-      <h2>Mode Cadangan: Unggah Video</h2>
-      <input type="file" name="video" accept="video/*" required>
+    <div class="info cadangan">
+      <h2>Mode Cadangan: Unggah Foto & Video</h2>
       <div class="baris-input">
-        <input type="number" name="lat" step="any" placeholder="Latitude (opsional)">
-        <input type="number" name="lon" step="any" placeholder="Longitude (opsional)">
+        <input type="number" id="inLat" step="any" placeholder="Latitude (opsional)">
+        <input type="number" id="inLon" step="any" placeholder="Longitude (opsional)">
+        <button type="button" id="btnLokasi" class="sekunder">Lokasi Saat Ini</button>
+        <button type="button" id="btnResetLok" class="sekunder">Kosongkan</button>
       </div>
-      <div><button type="submit" id="btnVideo">Proses Video</button></div>
-      <div id="hasilVideo"></div>
-    </form>
+      <div id="infoLokasi"></div>
+
+      <form id="formFoto" class="subform">
+        <strong>Unggah Foto</strong>
+        <div class="baris-input">
+          <input type="file" name="image" accept="image/*" required>
+          <button type="submit" id="btnFoto">Proses Foto</button>
+        </div>
+        <div id="hasilFoto"></div>
+        <img id="previewFoto" class="preview-img" hidden alt="Hasil deteksi foto">
+      </form>
+
+      <form id="formVideo" class="subform">
+        <strong>Unggah Video</strong>
+        <div class="baris-input">
+          <input type="file" name="video" accept="video/*" required>
+          <button type="submit" id="btnVideo">Proses Video</button>
+        </div>
+        <div id="hasilVideo"></div>
+        <div id="galeriVideo" class="galeri"></div>
+      </form>
+    </div>
   </main>
 
   <script>
@@ -185,19 +211,63 @@
       setStatus("Deteksi dihentikan.");
     }
 
+    function ringkasDeteksi(daftar) {
+      return daftar.length ? daftar.map((x) => `${x.kelas} (${Math.round(x.conf * 100)}%)`).join(", ") : "tidak ada kerusakan";
+    }
+
+    function tambahKoordinat(fd) {
+      if ($("inLat").value.trim()) fd.append("lat", $("inLat").value.trim());
+      if ($("inLon").value.trim()) fd.append("lon", $("inLon").value.trim());
+    }
+
+    $("btnLokasi").addEventListener("click", () => {
+      const info = $("infoLokasi");
+      if (!navigator.geolocation) { info.className = "peringatan"; return (info.textContent = "Browser tidak mendukung GPS."); }
+      info.className = ""; info.textContent = "Mengambil lokasi saat ini...";
+      navigator.geolocation.getCurrentPosition(
+        ({ coords: c }) => {
+          $("inLat").value = c.latitude.toFixed(6); $("inLon").value = c.longitude.toFixed(6);
+          info.textContent = `Lokasi terisi (±${Math.round(c.accuracy)} m).`;
+        },
+        (err) => { info.className = "peringatan"; info.textContent = err.code === 1 ? "Izin lokasi ditolak." : "Gagal mengambil lokasi."; },
+        { enableHighAccuracy: true, timeout: 10000 }
+      );
+    });
+    $("btnResetLok").addEventListener("click", () => { $("inLat").value = ""; $("inLon").value = ""; $("infoLokasi").textContent = ""; });
+
+    $("formFoto").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = $("btnFoto"), out = $("hasilFoto"), img = $("previewFoto"), t0 = performance.now();
+      btn.disabled = true; out.className = ""; out.textContent = "Memproses foto..."; img.hidden = true;
+      try {
+        const fd = new FormData(e.target); tambahKoordinat(fd);
+        const resp = await fetch("/upload-photo", { method: "POST", body: fd }), d = await resp.json();
+        if (!resp.ok) throw new Error(d.error || "Gagal memproses foto.");
+        totalLaporan += d.laporan_baru || 0; elCounter.textContent = totalLaporan;
+        out.textContent = `Selesai (${Math.round(performance.now() - t0)} ms): ${d.deteksi.length} deteksi [${ringkasDeteksi(d.deteksi)}], ${d.laporan_baru} laporan baru.`;
+        if (d.gambar) { img.src = d.gambar; img.hidden = false; }
+      } catch (err) { out.className = "peringatan"; out.textContent = "Gagal: " + err.message; }
+      finally { btn.disabled = false; }
+    });
+
     $("formVideo").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const btn = $("btnVideo"), out = $("hasilVideo");
-      btn.disabled = true; out.className = ""; out.textContent = "Memproses video...";
+      const btn = $("btnVideo"), out = $("hasilVideo"), gal = $("galeriVideo"), t0 = performance.now();
+      btn.disabled = true; out.className = ""; out.textContent = "Memproses video..."; gal.innerHTML = "";
       try {
-        const resp = await fetch("/upload-video", { method: "POST", body: new FormData(e.target) });
-        const d = await resp.json();
+        const fd = new FormData(e.target); tambahKoordinat(fd);
+        const resp = await fetch("/upload-video", { method: "POST", body: fd }), d = await resp.json();
         if (!resp.ok) throw new Error(d.error || "Gagal memproses video.");
         totalLaporan += d.laporan_baru || 0; elCounter.textContent = totalLaporan;
-        out.textContent = `Selesai: ${d.frame_diproses} frame diproses, ${d.total_deteksi} deteksi, ${d.laporan_baru} laporan baru.`;
-      } catch (err) {
-        out.className = "peringatan"; out.textContent = "Gagal: " + err.message;
-      } finally { btn.disabled = false; }
+        out.textContent = `Selesai (${Math.round(performance.now() - t0)} ms): ${d.frame_diproses} frame diproses, ${d.total_deteksi} deteksi, ${d.laporan_baru} laporan baru.`;
+        for (const f of d.hasil_frame || []) {
+          const kartu = document.createElement("div"); kartu.className = "kartu-frame";
+          const im = document.createElement("img"); im.src = f.gambar; im.alt = "Frame " + f.frame;
+          const cap = document.createElement("div"); cap.textContent = `Frame #${f.frame}: ${ringkasDeteksi(f.deteksi)}`;
+          kartu.append(im, cap); gal.appendChild(kartu);
+        }
+      } catch (err) { out.className = "peringatan"; out.textContent = "Gagal: " + err.message; }
+      finally { btn.disabled = false; }
     });
 
     btnToggle.addEventListener("click", () => (aktif ? berhenti() : mulai()));

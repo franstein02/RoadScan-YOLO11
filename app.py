@@ -3,7 +3,7 @@
 # Jalankan : python app.py
 # ==============================================================
 
-import csv, math, os, sys, tempfile, threading, uuid
+import base64, csv, math, os, sys, tempfile, threading, uuid
 from datetime import datetime
 import cv2, numpy as np
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
@@ -13,9 +13,10 @@ from ultralytics import YOLO
 # 1. KONFIGURASI
 # ==============================================================
 PATH_MODEL = "models/best.pt"   # bobot model YOLO11 hasil training
-CONF_THRESHOLD = 0.5            # ambang confidence minimum deteksi
+CONF_THRESHOLD = 0.35           # ambang confidence minimum deteksi (sesuai puncak F1 model)
 RADIUS_DUPLIKAT_M = 10          # radius cek duplikat kelas sama (meter)
-VIDEO_FRAME_STEP = 30           # proses 1 frame tiap N frame pada unggah video
+VIDEO_FRAME_STEP = 15           # proses 1 frame tiap N frame pada unggah video (~2 fps)
+MAKS_PREVIEW_VIDEO = 12         # maks jumlah frame terdeteksi yang dikirim untuk pratinjau
 FOLDER_LAPORAN = "reports"      # folder foto bukti laporan
 FILE_CSV = "reports.csv"        # berkas penyimpanan laporan
 KOLOM_CSV = ["id", "waktu", "lat", "lon", "akurasi_gps", "kelas", "confidence", "file_gambar", "status"]
@@ -100,6 +101,14 @@ def catat_laporan(frame, deteksi, lat, lon, acc=""):
         if baru:
             tulis_csv(lama + baru)
         return len(baru)
+
+def frame_ke_b64(frame, lebar_maks=720):
+    """Ubah frame BGR menjadi JPEG base64 agar bisa langsung ditampilkan di browser."""
+    h, w = frame.shape[:2]
+    if w > lebar_maks:
+        frame = cv2.resize(frame, (lebar_maks, int(h * lebar_maks / w)))
+    ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
+    return "data:image/jpeg;base64," + base64.b64encode(jpg.tobytes()).decode("ascii") if ok else ""
 
 def parse_koordinat(form, wajib=True):
     """Validasi pasangan lat/lon dari form; boleh kosong jika wajib=False."""
@@ -189,6 +198,22 @@ def detect():
     deteksi, frame_anotasi = jalankan_deteksi(frame)
     return jsonify({"deteksi": deteksi, "laporan_baru": catat_laporan(frame_anotasi, deteksi, lat, lon, acc)})
 
+@app.route("/upload-photo", methods=["POST"])
+def upload_photo():
+    berkas = request.files.get("image")
+    if berkas is None:
+        return jsonify({"error": "File foto (image) wajib diunggah."}), 400
+    lat, lon, err = parse_koordinat(request.form, wajib=False)
+    if err:
+        return jsonify({"error": err}), 400
+    buf = np.frombuffer(berkas.read(), np.uint8)
+    frame = cv2.imdecode(buf, cv2.IMREAD_COLOR) if buf.size else None
+    if frame is None:
+        return jsonify({"error": "File foto tidak dapat dibaca."}), 400
+    deteksi, frame_anotasi = jalankan_deteksi(frame)
+    laporan_baru = catat_laporan(frame_anotasi, deteksi, lat, lon)
+    return jsonify({"deteksi": deteksi, "laporan_baru": laporan_baru, "gambar": frame_ke_b64(frame_anotasi)})
+
 @app.route("/upload-video", methods=["POST"])
 def upload_video():
     berkas = request.files.get("video")
@@ -202,6 +227,7 @@ def upload_video():
     tmp_path = os.path.join(tempfile.gettempdir(), f"roadscan_{uuid.uuid4().hex}{ext if ext in EKSTENSI_VIDEO else '.mp4'}")
     berkas.save(tmp_path)
     cap = cv2.VideoCapture(tmp_path)
+    hasil_frame = []
     try:
         if not cap.isOpened():
             return jsonify({"error": "File video tidak dapat dibaca."}), 400
@@ -212,12 +238,17 @@ def upload_video():
                 deteksi, frame_anotasi = jalankan_deteksi(res[1])
                 total_deteksi += len(deteksi)
                 laporan_baru += catat_laporan(frame_anotasi, deteksi, lat, lon)
+                if deteksi and len(hasil_frame) < MAKS_PREVIEW_VIDEO:
+                    hasil_frame.append({"frame": idx, "deteksi": deteksi, "gambar": frame_ke_b64(frame_anotasi, 480)})
             idx += 1
     finally:
         cap.release()
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
-    return jsonify({"frame_diproses": diproses, "total_deteksi": total_deteksi, "laporan_baru": laporan_baru})
+    return jsonify({
+        "frame_diproses": diproses, "total_deteksi": total_deteksi,
+        "laporan_baru": laporan_baru, "hasil_frame": hasil_frame,
+    })
 
 # ==============================================================
 # 5. JALANKAN SERVER

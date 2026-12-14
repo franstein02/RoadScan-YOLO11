@@ -1,9 +1,3 @@
-# ==============================================================
-# TRAIN.PY - Pelatihan YOLO11 untuk Deteksi Kerusakan Jalan
-# Mata Kuliah : Kecerdasan Buatan (UAS)
-# Instal      : pip install -U ultralytics
-# ==============================================================
-
 import os
 import shutil
 from ultralytics import YOLO
